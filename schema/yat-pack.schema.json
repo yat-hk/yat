@@ -40,6 +40,10 @@
         "zh-Hant": { "type": "string", "minLength": 1, "maxLength": 200 }
       }
     },
+    "category": {
+      "enum": ["weather", "transport", "news", "finance", "home", "food", "other"],
+      "$comment": "One shelf in the library, for grouping and search once there are more packs than a person will scroll. Machine values only — the bilingual labels are the website's, so renaming a label is a site deploy rather than a spec change. Optional HERE so that adding it does not retroactively invalidate every pack already written against 'yat': 1 (same reasoning as min_firmware's), but REQUIRED of anything in yat-packs' official/ or community/, which its CI enforces: the library is what needs the shelf, a sideloaded one-off does not. 'other' is a deliberate escape hatch so a genuinely new kind of pack is not blocked on a schema change and a core pin bump — a run of packs choosing it is the signal to add a real value here."
+    },
     "aliases": {
       "type": "object",
       "additionalProperties": false,

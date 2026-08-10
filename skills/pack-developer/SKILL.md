@@ -37,7 +37,11 @@ path — see its `AGENTS.md`/`tests/run-tests.sh`).
 
 3. **Write the pack** to `community/<id>.yat-pack.json` in the `yat-packs`
    checkout (`id` = filename stem; only the YAT project's own releases add to
-   `official/` directly — see `yat-packs/CONTRIBUTING.md`). Bilingual by
+   `official/` directly — see `yat-packs/CONTRIBUTING.md`). Declare a
+   `category` (§2: `weather`, `transport`, `news`, `finance`, `home`, `food`,
+   `other`) — the schema treats it as optional so that packs predating it stay
+   valid, but the library groups by it and `yat-packs` CI refuses a pack in
+   `official/` or `community/` without one. Bilingual by
    default (Traditional Chinese + English — this is a Hong Kong-first
    product). Standard chrome on. Battery rules: extract only fields you
    display (`items|first(5)`, not all 20), quantize jittery numbers at
