@@ -41,5 +41,14 @@ bool httpsFetch(const std::string& sourceId, const std::string& url, std::string
 bool fetchPackSource(const std::string& sourceId, const std::string& url, std::string& bodyOut,
                       std::string& errOut);
 
+// PACK-SPEC §12.3 rule 1 on one source URL: https, port 443, a named host, no
+// userinfo. Returns true (and a short ASCII reason in `whyOut`) when the URL
+// breaks it. Lives here because fetchPackSource() is its first caller and the
+// last line of defence; packAdmissible() (yat_config.h) calls the same function
+// at install time so the door and the fetch cannot disagree about the rule.
+// A URL too malformed to have an authority at all is NOT reported here — the
+// ordinary fetch path already fails it on its own terms.
+bool packSourceUrlBreaksRule1(const std::string& url, std::string& whyOut);
+
 WarnsumResult fetchWarnsumDecision();
 void clampForTakeover(SleepPlan& plan);

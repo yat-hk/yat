@@ -115,6 +115,43 @@ void restoreBeepPrefFromNvs();
 bool parsePagesFromV2(JsonVariantConst pagesNode, DeviceConfig& cfg);
 DeviceConfig loadConfig(bool fsReady);
 
+// ---------------- pack admission (PACK-SPEC §12.1/§12.3) ----------------
+//
+// A pack file reaches this device by two paths: POST /api/pack from the settings
+// portal, and `YAT PUT /packs/<id>.yat-pack.json` over the serial console. Until
+// now only the first was validated, and not even by the device — the browser's
+// own validator (the website's pack-sideload.js) checked the §12.1 caps before
+// uploading, so a pack pushed over serial, or by anything that spoke to the
+// portal without being that page, was admitted on nothing but "is it JSON".
+// PACK-SPEC §12.1 called the sources cap normative while naming a validator
+// this device does not contain as its only enforcement point (§11.5 says the
+// engine's loader checks no caps either), so the cap was advisory in practice.
+//
+// This is the device's own admission check, on both paths, deliberately narrow:
+// the two rules that bound what a pack can make the device DO on a network it
+// did not choose — how many fetches per wake it can cost (§12.1), and whether
+// each destination is a name this household could be shown and this device could
+// verify a certificate against (§12.3 rule 1). Everything else the browser
+// validator reports stays the browser's job; those are authoring mistakes, and
+// this is a door.
+//
+// Two outputs, because the two callers need different lengths. The return value
+// is a token the portal puts in `{"error":"badpack","detail":"…"}` for the
+// website's own copy table to turn into a sentence — the same shape badjson's
+// detail already uses, and short on purpose (portalSendError formats into 80
+// bytes, so a long detail would truncate mid-string and send invalid JSON).
+// `why` is the full ASCII reason for the log and for the serial console's reply,
+// where nothing is buffer-bound and the person reading is a developer.
+enum class PackRefusal : uint8_t {
+  None = 0,
+  Sources,  // more sources than §12.1 allows
+  Dest,     // a source URL breaking §12.3 rule 1
+};
+const char* packRefusalToken(PackRefusal r);
+
+static constexpr size_t PACK_MAX_SOURCES = 8;  // PACK-SPEC §12.1
+PackRefusal packAdmissible(JsonVariantConst pack, std::string& why);
+
 // ---------------- the one pack the device writes back (PRD §4.4 intents) ----------------
 //
 // Every other pack's params are read-only to the firmware: the household sets

@@ -135,6 +135,7 @@ static constexpr uint32_t OTA_STALL_MS = 30000;
 static constexpr uint32_t OTA_OK_LINGER_MS = 6000;
 
 const char* const OTA_ERR_BADTAG = "badtag";
+const char* const OTA_ERR_NOTNEWER = "notnewer";
 const char* const OTA_ERR_BUSY = "busy";
 const char* const OTA_ERR_OFFLINE = "offline";
 const char* const OTA_ERR_NOTFOUND = "notfound";
@@ -261,6 +262,63 @@ bool otaTagValid(const char* tag) {
   return tag[i] == '\0';
 }
 
+// The known residual this closes, stated plainly because it shipped with 0.5.0
+// and is written into the ROADMAP: the settings portal has no authentication, so
+// anything on the household's WiFi could POST /api/update with an older but
+// perfectly genuine tag and walk the device back to a release with a bug that
+// has since been fixed. Every other guard on this path holds — the tag is regex-
+// shaped, the download is TLS-pinned to GitHub, the image is verified — because
+// none of them is a check on *direction*.
+//
+// So the direction is now checked: a tag must be strictly newer than the running
+// firmware. Both numbers come from this device (FW_VERSION and the tag), so the
+// comparison needs nothing signed to be trustworthy.
+//
+// What this deliberately costs: the owner can no longer step a device back to an
+// earlier release from the portal. That is a real capability, and it is the
+// smaller loss — the update card only ever offers /releases/latest, so nobody
+// reaches a downgrade by using the product as designed, while a downgrade nobody
+// asked for is a silent loss of every fix in between. USB reflash from yat.day
+// is still the way back, and the automatic rollback after a bad image
+// (esp_ota_mark_app_valid, below) is untouched: that path never comes through
+// here.
+//
+// Suffixes are ignored on both sides, exactly as portalFirmwareAtLeast and the
+// website's firmwareIsAtLeast do, so a "0.5.1-dev" build treats v0.5.1 as equal
+// (and therefore refuses it) — which is right: a dev build is not older than the
+// release it is named for.
+static bool otaSemver(const char* s, int out[3]) {
+  out[0] = out[1] = out[2] = 0;
+  if (!s) return false;
+  if (*s == 'v') s++;
+  int part = 0;
+  bool sawDigit = false;
+  for (; *s && part < 3; s++) {
+    if (*s >= '0' && *s <= '9') {
+      sawDigit = true;
+      if (out[part] < 1000000) out[part] = out[part] * 10 + (*s - '0');
+    } else if (*s == '.') {
+      part++;
+    } else {
+      break;  // a suffix: -beta, -dev, +hash. Everything after it is ignored.
+    }
+  }
+  return sawDigit;
+}
+
+// Strictly newer, and "cannot tell" answers yes. An unparseable FW_VERSION is a
+// build-time mistake in this repository, not evidence about the request, and
+// refusing every update in that case would take the device's own way out of a
+// bad build away from it.
+static bool otaTagIsNewer(const char* tag) {
+  int have[3], want[3];
+  if (!otaSemver(FW_VERSION, have) || !otaSemver(tag, want)) return true;
+  for (int i = 0; i < 3; i++) {
+    if (want[i] != have[i]) return want[i] > have[i];
+  }
+  return false;  // identical: nothing to install
+}
+
 bool otaArm(const char* tag) {
   if (otaBusy()) {
     errCopyField(g_detail, sizeof g_detail, OTA_ERR_BUSY);
@@ -268,6 +326,11 @@ bool otaArm(const char* tag) {
   }
   if (!otaTagValid(tag)) {
     errCopyField(g_detail, sizeof g_detail, OTA_ERR_BADTAG);
+    return false;
+  }
+  if (!otaTagIsNewer(tag)) {
+    LOGF("[ota] refused %s: not newer than %s\n", tag, FW_VERSION);
+    errCopyField(g_detail, sizeof g_detail, OTA_ERR_NOTNEWER);
     return false;
   }
   // The AP is not a route to GitHub. A phone that reached the portal over the

@@ -65,7 +65,7 @@ Each version has explicit exit criteria. Nothing ships to a wider audience until
 
 **Goal: strangers can do this.**
 
-- GitHub Actions release pipeline: per-model matrix (`firmware-<model>.bin`, merged full-flash image, `.uf2`, sha256 manifest) on tag — **live since 2026-07-28**. ~~OTA direct from GitHub releases~~ — **built 2026-08-04**: portal update card (phone checks GitHub releases; device never phones home) → POST /api/update with a regex-validated tag only (never a URL) → esp_ota_* download pinned to the CA bundle (Sectigo E46 for github.com; asset CDN chains to ISRG X1), redirect suffix-pinned; rollback wired via CONFIG_APP_ROLLBACK_ENABLE with app-valid confirm at end-of-first-successful-cycle. **Live end-to-end OTA REHEARSED 2026-08-04**: throwaway release, phone-tap update card -> download -> verify -> reboot -> healthy-cycle self-confirm, all on real hardware. Known residual: unauthenticated LAN peer could trigger a downgrade to an older genuine release.
+- GitHub Actions release pipeline: per-model matrix (`firmware-<model>.bin`, merged full-flash image, `.uf2`, sha256 manifest) on tag — **live since 2026-07-28**. ~~OTA direct from GitHub releases~~ — **built 2026-08-04**: portal update card (phone checks GitHub releases; device never phones home) → POST /api/update with a regex-validated tag only (never a URL) → esp_ota_* download pinned to the CA bundle (Sectigo E46 for github.com; asset CDN chains to ISRG X1), redirect suffix-pinned; rollback wired via CONFIG_APP_ROLLBACK_ENABLE with app-valid confirm at end-of-first-successful-cycle. **Live end-to-end OTA REHEARSED 2026-08-04**: throwaway release, phone-tap update card -> download -> verify -> reboot -> healthy-cycle self-confirm, all on real hardware. ~~Known residual: unauthenticated LAN peer could trigger a downgrade to an older genuine release.~~ — **closed 2026-08-09**: `otaArm()` refuses any tag not strictly newer than the running `FW_VERSION` (`OTA_ERR_NOTNEWER`). The portal cannot step a device backwards either; that is a USB reflash now.
 - **Website** (a separate, private codebase deployed to its own domain — flash mechanics modeled on OpenDisplay's Toolbox + Seeed's Firmware Hub), three faces: **Flash** (model picker → esptool-js, auto bootloader entry, UF2 fallback → Improv WiFi → starter config); ~~**Toolbox** (config over Web Bluetooth)~~ — **superseded**: the device serves its own settings page over the household's WiFi (§4.5), so no BLE GATT mode was built and none is planned; **Gallery** (built from `yat-packs`, param forms from pack schemas, installed from the device's own page with the machine-derived safety summary). WASM engine preview if the v0.3 feasibility check passed; otherwise ships v1.0.
 - **`yat-packs` community repo** bootstrapped: CI (schema validation + golden renders, nothing from PRs executes), contribution guide, official/community structure, 2–3 seed community packs (GMB minibus as the tutorial pack).
 - Skills published: **user skill** (`setup` / `configure` preview-before-push / `diagnose` via the device's own page, serial or sync) and **developer skill** (spec + widget catalog + validation matrix knowledge, preview tooling, on-device test, PR submission to `yat-packs`). `AGENTS.md` + `docs/SETUP.md` for other agents and humans.
@@ -97,9 +97,16 @@ Each version has explicit exit criteria. Nothing ships to a wider audience until
   id and URL — `engine/include/yat/engine.h:134-136`), per-pack NVS storage
   distinct from the two system keys, and the `sent_to` host-match enforcement
   itself.
-- **Per-profile gallery previews** — the engine renders every pack on the E1001
-  mono profile (`yat-preview --profile e1001`); the gallery could show both once
-  an E1001 firmware target exists (see v2 themes).
+- ~~**Per-profile gallery previews**~~ — **shipped 2026-08-09.** An E1001
+  firmware target does exist (both models in every release since v0.5.0), so
+  `generate.py` now renders each pack twice — the default Spectra 6 profile and
+  `--profile e1001` — and the device's settings portal picks between them off
+  `/api/status`'s `model`: an E1001 owner sees mono thumbnails everywhere a page
+  is pictured, on the device portal and in the website's setup flow. The **public
+  gallery deliberately stays on the colour renders** — it is the honest answer
+  for a visitor who has not chosen a model, and it is where the og:image comes
+  from. A firmware too old to report a model falls back to colour rather than
+  guessing.
 - **Voice todo — parked 2026-08-07, pending a hardware voice test.** The pack
   sits in yat-packs' `draft/` (out of the gallery, still schema- and
   render-tested); the firmware's intent layer ships but is dormant without it
@@ -108,21 +115,37 @@ Each version has explicit exit criteria. Nothing ships to a wider audience until
   `official/` and regenerate the gallery.
 
 - **Release signing for OTA** — the device only downloads from this repo's
-  releases over pinned TLS, but cannot yet verify authorship of the image
-  itself; signing would also close the known LAN-peer downgrade residual
-  (an unauthenticated setup-mode peer can trigger a rollback to an older
-  genuine release).
+  releases over pinned TLS and verifies the image is bootable, but cannot verify
+  its **authorship**. The LAN-peer downgrade half of this is now closed on its
+  own (monotonic tag check in `otaArm()`, 2026-08-09), so what is left is
+  genuinely about authorship. Blocked on a decision, not on code: **where the
+  private key lives** (losing it ends OTA for every fielded device; leaking it
+  is the whole threat) and **the rollout ordering** — devices on 0.5.0 carry no
+  public key, so the release that introduces one cannot itself be verified, and
+  enforcement can only begin once no fielded device predates it. Route: an
+  app-level detached ECDSA-P256 signature over the image, verified with mbedTLS
+  (already linked in, for TLS) before `esp_ota_set_boot_partition`, public key
+  compiled in, signature made in the release workflow and published beside the
+  sha256 manifest. Not IDF's `CONFIG_SECURE_SIGNED_APPS_NO_SECURE_BOOT`: that
+  needs a rebuilt IDF, and this project builds against Arduino's precompiled
+  framework.
 - ~~**A drawn data-warning glyph**~~ — shipped as the INFO tier of the
   three-tier on-panel notice system (footer glyph, DEGRADED bottom strip,
   ACTION top banner; see PACK-SPEC).
 - **Tide high/low labels** — HKO's HLT feed carries times and heights but no
   tide type, and the spec deliberately has no cross-item comparison to infer
   one; needs a richer source or a spec-side answer.
-- **Fetch-guard follow-ups from the 2026-08-05 security audit**: IP-literal hosts
-  (e.g. `https://8.8.8.8/x`) pass the schema pattern and both validators despite
-  §12.3 rule 1; several §11.3 E_FETCH_* tokens describe behaviour that works but
-  never appear as literal error strings; WebSerial `PUT` and the serial CLI
-  bypass the portal validator entirely (a >8-source pack loads that way).
+- ~~**Fetch-guard follow-ups from the 2026-08-05 security audit**~~ — **all three
+  closed 2026-08-09** (PACK-SPEC changelog has the detail). IP-literal hosts are
+  refused by the schema, the portal validator and the device (at install and again
+  on every fetch, citing §12.3 rule 1); `E_FETCH_NET`/`TLS`/`HTTP`/`CAP` are now
+  literal prefixes in `yat_net.cpp` alongside `E_FETCH_BLOCKED`; and both install
+  paths — `POST /api/pack` and the serial `YAT PUT` — run one device-side
+  admission check (`packAdmissible`) for the §12.1 sources cap and rule 1, so a
+  >8-source pack no longer installs over serial. What is deliberately still
+  portal-only: the remaining §12.1 caps (widget nodes, `compute` entries, extract
+  fields) and the worst-case-fetch composite — the device's check is a door, not
+  a second validator.
 - **MTR destination names** — rows show direction words rather than the raw
   station code, but a real code→name lookup wants the v1.x `map()` filter.
 

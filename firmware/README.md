@@ -276,7 +276,7 @@ a command layer with:
 |---|---|
 | `YAT LS` | List `/config.json` and `/packs/*` with byte counts |
 | `YAT GET <path>` | Print `OK <bytes>` then the raw file content |
-| `YAT PUT <path> <bytes>\n<raw bytes>` | Write a file (JSON-validated before write) |
+| `YAT PUT <path> <bytes>\n<raw bytes>` | Write a file (JSON-validated before write). A pack file additionally passes the device's own PACK-SPEC admission check — `packAdmissible()`, the same one `POST /api/pack` runs: sources ≤8 (§12.1) and every literal source URL against §12.3 rule 1 (https, port 443, a named host, no userinfo). A refusal replies `ERR <reason>, not written` and writes nothing. This path used to skip the check entirely, which is what made §12.1's cap advisory: a 20-source pack installed here and then cost twenty fetches every wake. |
 | `YAT RM <path>` | Delete a file |
 | `YAT STATUS` | JSON: fw version, model, battery mV, last hash, next wake in seconds, page count, active page index + id, voice readiness, voice capture length |
 | `YAT PAGES` | One line per configured page — `<idx> <id> <pack>`, `*` prefixed on the active one — then `OK` |
@@ -764,10 +764,19 @@ every turn the same way `server.handleClient()` is.
   only place the app confirms itself, and only after a full cycle reaches
   sleep — not at boot — so a crash mid-render on the freshly installed image
   still rolls back on the next reset.
-- **Known residual, not fixed here:** the portal has no auth, so a LAN peer
-  can request an older, still-genuine release (a downgrade) — it cannot
-  supply an arbitrary binary. See the file header comment for why that is
-  reported rather than closed in this change.
+- **The downgrade residual is closed (2026-08-09).** The portal still has no
+  auth, so a LAN peer can still POST `/api/update` — but `otaArm()` now
+  refuses any tag that is not strictly newer than `FW_VERSION`
+  (`OTA_ERR_NOTNEWER`, `detail: "notnewer"`), so the walk-it-back-to-a-known-bug
+  move is gone. Both numbers are the device's own, so the check needs nothing
+  signed to be trusted. Cost, deliberately paid: the portal cannot step a
+  device back to an earlier release either — that is a USB reflash now. The
+  automatic post-bad-image rollback is untouched; it never goes through
+  `otaArm()`.
+- **Still open:** the image is verified as *bootable* (`esp_ota_end`'s
+  `esp_image_verify`) and its download is TLS-pinned to GitHub, but its
+  **authorship** is not verified — there is no signature. See the ROADMAP
+  backlog's "Release signing for OTA".
 - **Unexercised against a real release.** Covered by 33 portal-side mock
   tests (the website's test-portal.html, private codebase); no version has
   been tagged yet, so nothing has pulled a genuine GitHub release end to end.

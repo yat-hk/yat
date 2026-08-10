@@ -320,8 +320,19 @@
     "urlForms": {
       "oneOf": [
         {
-          "type": "string",
-          "pattern": "^https://[a-z0-9][a-z0-9.-]*([/?][^\\s]*)?$",
+          "allOf": [
+            {
+              "type": "string",
+              "pattern": "^https://[a-z0-9][a-z0-9.-]*([/?][^\\s]*)?$"
+            },
+            {
+              "not": {
+                "type": "string",
+                "pattern": "^https://[0-9.]+([/?]|$)"
+              },
+              "$comment": "PACK-SPEC §12.3 rule 1: no IP-literal hosts. Every TLD is alphabetic, so a host of only digits and dots is an address (or a typo), never a name — and the pattern above would otherwise accept 8.8.8.8, which rule 2's private-range check does not refuse either. Userinfo, ports and bracketed IPv6 are already excluded by that pattern's character set."
+            }
+          ],
           "$comment": "Form (a): literal scheme+host; placeholders only in path/query (PACK-SPEC §5.1)."
         },
         {

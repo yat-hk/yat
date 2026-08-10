@@ -3,6 +3,7 @@
 
 #include "yat_net.h"
 
+#include <ctype.h>
 #include <stdio.h>
 #include <string.h>
 
@@ -293,7 +294,7 @@ static bool httpsFetchOnce(const std::string& sourceId, const std::string& url,
 
   if (pinnedIp) {
     if (client.connect(*pinnedIp, 443, pinnedHost.c_str(), YAT_CA_BUNDLE, nullptr, nullptr) != 1) {
-      errOut = "TLS connect failed (pinned IP)";
+      errOut = "E_FETCH_TLS: TLS connect failed (pinned IP)";
       return false;
     }
   }
@@ -306,12 +307,15 @@ static bool httpsFetchOnce(const std::string& sourceId, const std::string& url,
 
   char msg[96];
   if (!http.begin(client, String(url.c_str()))) {
-    errOut = "http.begin failed";
+    errOut = "E_FETCH_NET: http.begin failed";
     return false;
   }
   int code = http.GET();
   if (code != HTTP_CODE_OK) {
-    snprintf(msg, sizeof(msg), "HTTP %d (%s)", code,
+    // A negative code is HTTPClient's own transport failure (DNS, connect,
+    // timeout, read) rather than a status line, and §11.3 separates the two:
+    // E_FETCH_NET covers the transport, E_FETCH_HTTP a real status >= 400.
+    snprintf(msg, sizeof(msg), "%s: HTTP %d (%s)", code < 0 ? "E_FETCH_NET" : "E_FETCH_HTTP", code,
              http.errorToString(code).c_str());
     errOut = msg;
     http.end();
@@ -324,7 +328,7 @@ static bool httpsFetchOnce(const std::string& sourceId, const std::string& url,
   // matters against a server that lies about its own length.
   const int contentLen = http.getSize();
   if (contentLen > 0 && (size_t)contentLen > FETCH_MAX_BODY) {
-    snprintf(msg, sizeof msg, "response too big (%d bytes, cap %u)", contentLen,
+    snprintf(msg, sizeof msg, "E_FETCH_CAP: response too big (%d bytes, cap %u)", contentLen,
              (unsigned)FETCH_MAX_BODY);
     errOut = msg;
     http.end();
@@ -336,13 +340,15 @@ static bool httpsFetchOnce(const std::string& sourceId, const std::string& url,
   const int written = http.writeToStream(&sink);
   http.end();
   if (sink.over()) {
-    snprintf(msg, sizeof msg, "response over the %u byte cap", (unsigned)FETCH_MAX_BODY);
+    snprintf(msg, sizeof msg, "E_FETCH_CAP: response over the %u byte cap",
+             (unsigned)FETCH_MAX_BODY);
     errOut = msg;
     bodyOut.clear();  // a truncated body is not a small body: never hand it on
     return false;
   }
   if (written < 0) {
-    snprintf(msg, sizeof msg, "read failed (%s)", HTTPClient::errorToString(written).c_str());
+    snprintf(msg, sizeof msg, "E_FETCH_NET: read failed (%s)",
+             HTTPClient::errorToString(written).c_str());
     errOut = msg;
     bodyOut.clear();
     return false;
@@ -366,7 +372,7 @@ bool httpsFetch(const std::string& sourceId, const std::string& url,
   return false;
 }
 
-// ---------------- pack-source SSRF guard (PACK-SPEC §12.3 rule 2) ----------------
+// ---------------- pack-source destination guard (PACK-SPEC §12.3 rules 1-2) ----------------
 //
 // fetchPackSource() is the FetchFn eng.fetchAndExtract() is actually handed
 // (main.cpp, yat_portal.cpp) — the one and only path a pack's own declared
@@ -412,6 +418,84 @@ static bool parseUrlHost(const std::string& url, std::string& hostOut) {
   const size_t colon = hostport.find(':');
   hostOut = (colon == std::string::npos) ? hostport : hostport.substr(0, colon);
   return !hostOut.empty();
+}
+
+// PACK-SPEC §12.3 rule 1, the half rule 2's range check cannot cover: "https
+// only, port 443 only, no IP-literal hosts, no userinfo". Rule 2 asks where a
+// host RESOLVES and so refuses 8.8.8.8 only if it is private, which it is not —
+// a literal public address passed every check this firmware had, and passes the
+// schema's host pattern and the portal validator too (both accept digits and
+// dots). Rule 1 is not about reachability, it is about the pack's URL being a
+// NAMED destination: a name is what the consent card shows the household, what
+// `sent_to` will match against when secrets land, and what certificate
+// verification is anchored to. An address is none of those things.
+//
+// Checked here rather than only at install because this is the chokepoint every
+// source URL crosses on every wake — a pack that reached the filesystem by some
+// path that skipped its validator (the serial CLI's PUT, an older firmware's
+// portal) still cannot fetch from an address or through userinfo.
+//
+// Returns true and fills `whyOut` when the URL violates the rule; a URL this
+// cannot parse is left alone, exactly as parseUrlHost's caller leaves it — the
+// ordinary fetch path fails it on its own already-tested terms.
+bool packSourceUrlBreaksRule1(const std::string& url, std::string& whyOut) {
+  const size_t schemeEnd = url.find("://");
+  if (schemeEnd == std::string::npos) return false;
+
+  std::string scheme = url.substr(0, schemeEnd);
+  for (char& c : scheme) c = (char)tolower((unsigned char)c);
+  if (scheme != "https") {
+    whyOut = "scheme is \"" + scheme + "\", not https";
+    return true;
+  }
+
+  const size_t authStart = schemeEnd + 3;
+  size_t authEnd = url.size();
+  for (size_t i = authStart; i < url.size(); i++) {
+    const char c = url[i];
+    if (c == '/' || c == '?' || c == '#') {
+      authEnd = i;
+      break;
+    }
+  }
+  if (authEnd <= authStart) return false;
+  const std::string authority = url.substr(authStart, authEnd - authStart);
+
+  if (authority.find('@') != std::string::npos) {
+    // Deliberately not echoed: the userinfo half is a credential often enough
+    // that quoting it into a log line is the wrong habit to build.
+    whyOut = "URL carries userinfo before the host";
+    return true;
+  }
+
+  std::string hostport = authority;
+  if (!hostport.empty() && hostport[0] == '[') {
+    const size_t close = hostport.find(']');
+    if (close == std::string::npos) return false;
+    whyOut = "host " + hostport.substr(0, close + 1) + " is an IP literal";
+    return true;
+  }
+  const size_t colon = hostport.find(':');
+  std::string host = hostport;
+  if (colon != std::string::npos) {
+    host = hostport.substr(0, colon);
+    const std::string port = hostport.substr(colon + 1);
+    if (port != "443") {
+      whyOut = "port is " + (port.empty() ? std::string("empty") : port) + ", not 443";
+      return true;
+    }
+  }
+  if (host.empty()) return false;
+
+  // Every TLD is alphabetic, so a host of nothing but digits and dots is an
+  // address or a typo, never a name — which makes this both simpler and
+  // stricter than parsing four octets (it also catches "https://8.8.8.8.8/"
+  // and the 32-bit form "https://134744072/", neither of which is a name).
+  if (host.find_first_not_of("0123456789.") == std::string::npos) {
+    whyOut = "host " + host + " is an IP literal, not a name";
+    return true;
+  }
+  return false;
 }
 
 // The PACK-SPEC §12.3 rule 2 range list, IPv4 half: 0.0.0.0/8 ("this host"),
@@ -479,6 +563,17 @@ static bool destinationBlocked(const IPAddress& ip) {
 // arbitrary public APIs. Accepted, not pretended away.
 bool fetchPackSource(const std::string& sourceId, const std::string& url,
                       std::string& bodyOut, std::string& errOut) {
+  // Rule 1 before rule 2: this one needs no DNS, and refusing an address-shaped
+  // destination without resolving it is both cheaper and the more honest order —
+  // a name is a precondition of the check below, not a detail of it.
+  std::string why;
+  if (packSourceUrlBreaksRule1(url, why)) {
+    errOut = "E_FETCH_BLOCKED: " + why + " (PACK-SPEC §12.3 rule 1)";
+    LOGF("[fetch] %s <- %s BLOCKED (%s)\n", sourceId.c_str(), url.c_str(), why.c_str());
+    if (g_fetchErrRecord) recordError(ERR_SRC_FETCH, g_fetchErrPage);
+    return false;
+  }
+
   std::string host;
   if (!parseUrlHost(url, host)) {
     // No host to check at all (malformed URL) — let the normal path fail on

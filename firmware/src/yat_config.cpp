@@ -10,6 +10,7 @@
 #include "welcome_pack.h"
 
 #include "yat_errors.h"
+#include "yat_net.h"
 #include "yat_state.h"
 
 // ---------------- LittleFS: config + packs (ARCHITECTURE §4) ----------------
@@ -458,6 +459,56 @@ DeviceConfig loadConfig(bool fsReady) {
   g_loopMin = cfg.loopMin;
   g_llmModel = cfg.llmModel;
   return cfg;
+}
+
+// The device's own admission check for an incoming pack file — see the block
+// above its declaration in yat_config.h for why it exists and why it is this
+// narrow. Both install paths call it (portalHandlePackPost, cmdPut) after the
+// JSON parses and before a byte is written.
+//
+// Shape faults are NOT refusals here. A pack whose "data" is a string, or whose
+// sources array holds a number, is a broken file that the engine's loader
+// already handles by rendering nothing for that source; refusing it at the door
+// would mean this check has to grow into the full validator it deliberately is
+// not. What it counts is what a WELL-FORMED sources array declares.
+const char* packRefusalToken(PackRefusal r) {
+  switch (r) {
+    case PackRefusal::Sources: return "sources";
+    case PackRefusal::Dest: return "dest";
+    case PackRefusal::None: break;
+  }
+  return "";
+}
+
+PackRefusal packAdmissible(JsonVariantConst pack, std::string& why) {
+  JsonVariantConst sources = pack["data"]["sources"];
+  if (!sources.is<JsonArrayConst>()) return PackRefusal::None;
+
+  const size_t n = sources.as<JsonArrayConst>().size();
+  if (n > PACK_MAX_SOURCES) {
+    char msg[80];
+    snprintf(msg, sizeof msg, "%u sources, cap is %u (PACK-SPEC 12.1)", (unsigned)n,
+             (unsigned)PACK_MAX_SOURCES);
+    why = msg;
+    return PackRefusal::Sources;
+  }
+
+  size_t i = 0;
+  for (JsonVariantConst src : sources.as<JsonArrayConst>()) {
+    i++;
+    // Form (b) — the whole URL is one {{params.x}} — has no host until the
+    // household fills the form in, so there is nothing for rule 1 to judge yet.
+    // The value they type is judged by the portal's own param validation, and
+    // whatever it becomes still crosses fetchPackSource() on every wake.
+    const char* url = src["url"].is<const char*>() ? src["url"].as<const char*>() : nullptr;
+    if (!url || !*url || url[0] == '{') continue;
+    std::string reason;
+    if (packSourceUrlBreaksRule1(url, reason)) {
+      why = "source " + std::to_string(i) + ": " + reason + " (PACK-SPEC 12.3 rule 1)";
+      return PackRefusal::Dest;
+    }
+  }
+  return PackRefusal::None;
 }
 
 // The device writing back a page's params is new with voice intents, and it is

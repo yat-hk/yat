@@ -65,6 +65,7 @@ void otaMarkAppValidIfPending();
 // the states above: the website's device-portal module has a bilingual sentence per token
 // and generic copy for anything else.
 extern const char* const OTA_ERR_BADTAG;   // the tag was not vX.Y.Z
+extern const char* const OTA_ERR_NOTNEWER; // the tag is not newer than the running build
 extern const char* const OTA_ERR_BUSY;     // an update is already running
 extern const char* const OTA_ERR_OFFLINE;  // no LAN/internet, or the connection died
 extern const char* const OTA_ERR_NOTFOUND; // no such release, or no asset for this model

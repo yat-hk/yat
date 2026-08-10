@@ -144,7 +144,11 @@ static void cmdPut(const String& args) {
 
   // Structural JSON check before writing — both config.json and pack files
   // are JSON, and rejecting garbage here beats persisting a truncated/corrupt
-  // write. Full pack-schema validation still happens at Engine::load time.
+  // write. It is NOT schema validation: PACK-SPEC §11.5 is explicit that
+  // Engine::load checks no schema and no caps either, so nothing downstream
+  // will catch what passes here (an earlier version of this comment claimed
+  // load time would, which was never true and is what let the paragraph below
+  // stay missing this long).
   // NestingLimit(24) matches the engine's loader (engine/src/extract.cpp): a
   // legal widget tree nests deeper than ArduinoJson's default limit of 10 —
   // most gallery packs are 12-14 levels — so the default would reject valid,
@@ -155,6 +159,21 @@ static void cmdPut(const String& args) {
     Serial1.println("ERR invalid json, not written");
     LOGF("[console] PUT invalid json (%s) — head: %.80s\n", de.c_str(), buf.c_str());
     return;
+  }
+
+  // The same admission check the portal's POST /api/pack runs (yat_config.h's
+  // packAdmissible). This path used to skip it entirely, which made §12.1's
+  // sources cap advisory: `YAT PUT` would happily install a pack declaring
+  // twenty sources, and the device would then try to fetch all twenty on every
+  // wake. Only for pack files — config.json goes through parsePagesFromV2's own
+  // validation and has no sources array of its own.
+  if (path.startsWith("/packs/")) {
+    std::string why;
+    if (packAdmissible(check, why) != PackRefusal::None) {
+      Serial1.printf("ERR %s, not written\n", why.c_str());
+      LOGF("[console] PUT %s refused: %s\n", path.c_str(), why.c_str());
+      return;
+    }
   }
 
   if (path.startsWith("/packs/") && !LittleFS.exists("/packs")) LittleFS.mkdir("/packs");

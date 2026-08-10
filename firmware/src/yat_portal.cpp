@@ -478,6 +478,17 @@ static void portalHandlePackPost() {
     portalSendError(400, "badjson", portalJsonDetail(de));
     return;
   }
+  // The §12.1/§12.3 caps this device enforces itself (yat_config.h's
+  // packAdmissible) — checked before min_firmware, because "this pack is not
+  // allowed here" outranks "this pack wants a newer firmware", and a person
+  // reading one message wants the one they cannot fix by updating.
+  std::string admitWhy;
+  const PackRefusal refusal = packAdmissible(check, admitWhy);
+  if (refusal != PackRefusal::None) {
+    LOGF("[portal] POST /api/pack?id=%s refused: %s\n", id.c_str(), admitWhy.c_str());
+    portalSendError(400, "badpack", packRefusalToken(refusal));
+    return;
+  }
   // PACK-SPEC's optional min_firmware gate. Checked here, on install, and
   // nowhere else: the engine's own loader never looks at this field, so a
   // pack already on the device from before it needed a newer firmware keeps
