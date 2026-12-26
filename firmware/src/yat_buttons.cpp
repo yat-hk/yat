@@ -6,7 +6,9 @@
 #include <Arduino.h>
 #include <Preferences.h>
 #include <WiFi.h>
+#include <driver/gpio.h>
 #include <driver/rtc_io.h>
+#include <esp_sleep.h>
 #include <esp_timer.h>
 
 #include "yat_beep.h"
@@ -57,13 +59,15 @@ static volatile uint32_t g_keyEdgeMs[3] = {0, 0, 0};
 // interrupts were armed. That press is either the one that woke this boot
 // (already acted on by the wake path) or one made blind during boot, which the
 // wake path cannot see either way — what matters is that the contact bounce
-// when the finger finally lifts must not read as a fresh press. Cleared at the
-// first checkpoint that sees the pin high again, taking any latch with it.
-static bool g_keyHeldAtArm[3] = {false, false, false};
+// when the finger finally lifts must not read as a fresh press. Cleared by the
+// ISR at the RELEASE edge, which is the only moment that tells the in-flight
+// press from the next one; a checkpoint that finds the pin already high only
+// clears a flag the ISR has already acted on, and never discards a latch.
+static volatile bool g_keyHeldAtArm[3] = {false, false, false};
 static bool g_keyIntsArmed = false;
 // Setup mode — WiFi provisioning or the content portal — owns the screen: the
 // page buttons only acknowledge there, and KEY0 does nothing at all.
-bool g_keySetupMode = false;
+static bool g_keySetupMode = false;
 // Set once this cycle has committed to a pack: past that point the active page
 // index no longer decides what gets drawn, so a press that changes it needs a
 // fresh cycle rather than this one (see lowLevelSleep).
@@ -76,17 +80,112 @@ bool g_keyForceRender = false;
 // scheduled wake.
 bool g_keyRerenderPending = false;
 
+// A late arrow gets its own one-second sleep and timer wake. Remember just
+// the feedback across that sleep; the selected page is already in NVS.
+static RTC_DATA_ATTR bool queuedPageTurn = false;
+
+bool takeQueuedPageTurn() {
+  const bool resume = queuedPageTurn && esp_sleep_get_wakeup_cause() == ESP_SLEEP_WAKEUP_TIMER;
+  queuedPageTurn = false;
+  return resume;
+}
+
+// The timer task keeps running while the main task blocks on Wi-Fi, HTTPS
+// or the display. Even an arrow still waiting for a checkpoint gets a pulse.
+// Only this task and the main task drive the LED, never the button ISR.
+static bool pageLoading = false;
+static bool feedbackPaused = false;
+static bool pageLedOn = false;
+static uint8_t pulseTick = 0;
+static esp_timer_handle_t feedbackTimer = nullptr;
+
+static void pageFeedbackTick(void*) {
+  portENTER_CRITICAL(&g_keyMux);
+  if (!feedbackPaused) {
+    const bool busy = pageLoading || g_keyLatched[1] || g_keyLatched[2];
+    const bool on = busy && pulseTick < 2;
+    pulseTick = busy ? (pulseTick + 1) % 8 : 0;  // 200 ms on, 600 ms off
+    if (on != pageLedOn) {
+      gpio_set_level((gpio_num_t)PIN_LED, on ? 0 : 1);
+      pageLedOn = on;
+    }
+  }
+  portEXIT_CRITICAL(&g_keyMux);
+}
+
+void beginPageFeedback(bool loading) {
+  if (g_pages.size() < 2) return;
+  pageLoading = loading;
+  esp_timer_create_args_t args = {};
+  args.callback = pageFeedbackTick;
+  args.name = "page-led";
+  if (esp_timer_create(&args, &feedbackTimer) != ESP_OK) return;
+  if (esp_timer_start_periodic(feedbackTimer, 100000) != ESP_OK) {
+    esp_timer_delete(feedbackTimer);
+    feedbackTimer = nullptr;
+  }
+}
+
+void finishPageFeedback() {
+  portENTER_CRITICAL(&g_keyMux);
+  pageLoading = queuedPageTurn;
+  portEXIT_CRITICAL(&g_keyMux);
+}
+
+// Relinquish the pin before voice, setup or sleep takes over. Use the same
+// lock as the callback so a tick already in flight cannot relight the LED.
+static void pausePageFeedback(bool pause) {
+  portENTER_CRITICAL(&g_keyMux);
+  feedbackPaused = pause;
+  if (pageLedOn) gpio_set_level((gpio_num_t)PIN_LED, 1);
+  pageLedOn = false;
+  pulseTick = 0;
+  portEXIT_CRITICAL(&g_keyMux);
+}
+
+static void stopPageFeedback() {
+  if (!feedbackTimer) return;
+  pausePageFeedback(true);
+  esp_timer_stop(feedbackTimer);
+  esp_timer_delete(feedbackTimer);
+  feedbackTimer = nullptr;
+}
+
+void enterKeySetupMode() {
+  g_keySetupMode = true;
+  stopPageFeedback();
+}
+
 // Latch only: no logging, no beeping, no NVS, nothing that can block.
 // esp_timer_get_time() is the clock to read here — it lives in IRAM, where
 // millis()'s wrapper does not — and the timestamp is what makes the debounce
 // above possible and what tells a KEY0 tap from a hold later.
+//
+// CHANGE rather than FALLING, so the ISR sees the RELEASE of the press that was
+// in flight when the interrupts came up. That is what makes g_keyHeldAtArm
+// precise. It used to be cleared at the first checkpoint that happened to
+// observe the pin high, and that checkpoint threw away whatever latch it found
+// — on the stated grounds that it must be the release bounce. It could equally
+// be a genuine second press: wake the device with an arrow, press the same
+// arrow again during the ~30 s refresh, and the pre-sleep checkpoint discards
+// it, which reads exactly as "I pressed it and the page didn't change". The
+// suppression now ends at the release edge itself, so a press made after it
+// latches like any other.
 static void IRAM_ATTR keyIsr(void* arg) {
   const uint32_t idx = (uint32_t)(uintptr_t)arg;
   const uint32_t nowMs = (uint32_t)(esp_timer_get_time() / 1000);
+  // gpio_get_level is IRAM-resident; digitalRead's wrapper is not.
+  const bool down = gpio_get_level((gpio_num_t)KEY_PINS[idx]) == 0;
   portENTER_CRITICAL_ISR(&g_keyMux);
-  if (nowMs - g_keyEdgeMs[idx] >= KEY_DEBOUNCE_MS) {
+  if (!down) {
+    // Release. The in-flight press is over, so from here a falling edge on this
+    // pin is a new press by definition, whoever armed what.
+    g_keyHeldAtArm[idx] = false;
+  } else if (nowMs - g_keyEdgeMs[idx] >= KEY_DEBOUNCE_MS) {
     g_keyEdgeMs[idx] = nowMs;
-    g_keyLatched[idx] = true;
+    // A press still held from before the interrupts were armed has already been
+    // acted on by the wake path; its bounce must not read as a second press.
+    if (!g_keyHeldAtArm[idx]) g_keyLatched[idx] = true;
   }
   portEXIT_CRITICAL_ISR(&g_keyMux);
 }
@@ -115,7 +214,7 @@ void armButtonInterrupts() {
     g_keyHeldAtArm[i] = digitalRead(KEY_PINS[i]) == LOW;
     g_keyLatched[i] = false;
     g_keyEdgeMs[i] = (uint32_t)millis();
-    attachInterruptArg(KEY_PINS[i], keyIsr, (void*)(uintptr_t)i, FALLING);
+    attachInterruptArg(KEY_PINS[i], keyIsr, (void*)(uintptr_t)i, CHANGE);
   }
   g_keyIntsArmed = true;
   // Still holding both arrows this far into the boot — a slower press than
@@ -133,6 +232,7 @@ void armButtonInterrupts() {
 // the RTC mux has no business firing during the handover, and from there on
 // ext1 is what owns these pins.
 void disarmButtonInterrupts() {
+  stopPageFeedback();
   if (!g_keyIntsArmed) return;
   for (int i = 0; i < 3; i++) detachInterrupt(KEY_PINS[i]);
   g_keyIntsArmed = false;
@@ -172,6 +272,10 @@ static void keyStepPage(int delta) {
   savePageIdx(g_activePageIdx);
   g_keyForceRender = true;
   if (g_packCommitted) g_keyRerenderPending = true;
+  portENTER_CRITICAL(&g_keyMux);
+  pageLoading = true;
+  queuedPageTurn = g_packCommitted;
+  portEXIT_CRITICAL(&g_keyMux);
   LOGF("[keys] page %s -> idx %d (\"%s\")%s\n", delta > 0 ? "forward" : "back", g_activePageIdx,
        g_pages[g_activePageIdx].id.c_str(),
        g_keyRerenderPending ? " — after this cycle picked its pack, re-running" : "");
@@ -191,7 +295,9 @@ static void keyVoiceTap() {
   }
   const int before = g_activePageIdx;
   bool wifiUp = WiFi.status() == WL_CONNECTED;
+  pausePageFeedback(true);
   runVoiceCapture(g_keyCreds, wifiUp);
+  pausePageFeedback(false);
   // A match already set g_serialForceRender, which covers the hash-skip. What
   // runVoiceCapture() cannot know is whether this cycle has already picked its
   // pack, in which case the page it matched needs a fresh cycle to be drawn.
@@ -241,14 +347,16 @@ void processKeyLatches(const char* where, bool lastChance) {
   }
   for (int i = 0; i < 3; i++) {
     if (g_keyHeldAtArm[i]) {
-      // Still the press that was in flight when the interrupts came up. Wait
-      // for the finger to lift, then throw away whatever its release bounce
-      // latched: one press, one action.
-      if (digitalRead(KEY_PINS[i]) == HIGH) {
-        g_keyHeldAtArm[i] = false;
-        clearKeyLatch(i);
-      }
-      continue;
+      // Still the press that was in flight when the interrupts came up, and
+      // the finger has not lifted yet — the wake path already acted on it.
+      // The ISR clears this at the release edge, so nothing is decided here;
+      // this is only the "still down" case. A checkpoint that finds the pin
+      // already high has simply missed a release the ISR did see, and the flag
+      // is stale — clear it, but leave any latch alone. That latch is a press
+      // made AFTER the release, which is exactly the press that used to be
+      // thrown away here.
+      if (digitalRead(KEY_PINS[i]) == HIGH) g_keyHeldAtArm[i] = false;
+      else continue;
     }
     if (!keyLatchPending(i)) continue;
 

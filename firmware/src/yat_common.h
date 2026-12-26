@@ -61,17 +61,29 @@ static_assert(modelNamesAgree(YAT_MODEL_NAME, kPanelProfile.name),
 //
 // E1002: ~30 s measured on the hardware, so 35 with a margin.
 //
-// E1001: NOT YET MEASURED. Mono panels are usually much faster than an E6,
-// but the UC8179's real full-refresh time on this board is a hardware fact
-// nobody here has observed, and guessing LOW is the one direction that
-// breaks something — the portal would tell the household setup finished while
-// the panel is still mid-refresh. So it starts at the E1002's number, which is
-// only ever too generous, and the honest fix is one measurement.
-// TODO(hardware): time epaper.update() on an E1001 and set this to that value
-// plus a small margin. The [epd] log line in yat_sched.cpp prints the measured
-// milliseconds of every refresh, so the number is one flash and one wake away.
+// E1001: 3.4 s measured, so 5 with a margin. It shipped as the E1002's 35 for
+// several releases — deliberately, because guessing LOW is the one direction
+// that breaks something (the portal would tell the household setup had finished
+// while the panel was still mid-refresh), so the placeholder erred the safe way
+// until somebody watched the number.
+//
+// That measurement is in (2026-08-13, from the [epd] log line on real hardware):
+// the E1001 refreshes in 3435 ms, not thirty seconds. Eyeballing it had put it
+// at "about two", which is the kind of estimate this constant must not be built
+// on — too low is the one direction that breaks it, because the phone would stop
+// waiting while the panel is still going. The two panels are not the same kind of slow
+// and it is not a small difference — the placeholder was ~10x over, which meant
+// an E1001 owner watched a phone countdown promise 35 s for a refresh already
+// finished. The reason is in the driver rather than the panel being magic:
+// UC8179's normal path inits through EPD_INIT_FAST(), while the E1002's
+// six-colour ED2208 waveform has to drive particles between colour states and
+// genuinely takes ~30 s.
+//
+// These timings cover only the panel. Network fetches can keep either model
+// waiting before a refresh starts, so page turns use the status LED for
+// feedback without spending another refresh.
 #if defined(YAT_MODEL_E1001)
-static constexpr uint32_t PANEL_REFRESH_S = 35;  // placeholder: E1002's number, deliberately
+static constexpr uint32_t PANEL_REFRESH_S = 5;  // measured 3.4 s (UC8179, fast init) + margin
 #else
 static constexpr uint32_t PANEL_REFRESH_S = 35;  // measured (~30 s) + margin
 #endif
@@ -106,7 +118,7 @@ static constexpr int SCREEN_W = 800, SCREEN_H = 480;
 #ifndef YAT_BUILD_REV
 #define YAT_BUILD_REV ""
 #endif
-static constexpr const char* FW_VERSION = "0.5.2-dev" YAT_BUILD_REV;
+static constexpr const char* FW_VERSION = "0.5.3-beta" YAT_BUILD_REV;
 
 // Fallback cadence when a pack has no usable schedule.default.every_min, or
 // the clock never synced so window/quiet-hours math can't run (§ scheduler

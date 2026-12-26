@@ -189,7 +189,11 @@ elif [ -z "$YAT_GOLDEN_BOOTSTRAP" ]; then
 fi
 
 # ---- render-test: the v0.2 render constructs (list, {{item}}/{{index}},
-# ---- strings/lang_param, enum_title, pick_by_day, sign_char, when-on-rows).
+# ---- strings/lang_param, enum_title, pick_by_day, sign_char, when-on-rows)
+# ---- plus map() (§8.14): the row pins all three of its outcomes at once — an
+# ---- {en,zh-Hant} hit, a plain-string hit that ignores language, and a MISS
+# ---- that must pass the input through untouched. The miss is the one worth
+# ---- having: it is the drift-safe rule a live feed depends on.
 # ---- Inline source only, so the render is a pure function of the pinned now.
 R=../../packs/examples/render-test.yat-pack.json
 

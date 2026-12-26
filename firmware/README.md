@@ -235,6 +235,13 @@ ACTIVE page's pack `schedule` plus `config.json`'s `quiet_hours` (see below)
 KEY1/KEY2 persist the new `page_idx` to NVS immediately, so it survives a
 sleep even if the render that follows fails partway.
 
+With two or more pages, the status LED pulses while a manual page turn is
+pending (200 ms on, 600 ms off). The old page stays visible while the device
+fetches data. The pulses stop when the display finishes refreshing or the
+attempt ends. A press during a refresh queues the next turn, with a brief
+pause in the pulses while the device sleeps and wakes again. No extra
+e-ink refresh is needed. Voice recording and setup keep their own LED cues.
+
 ## Scheduler
 
 Effective cadence = the minimum `every_min` among the pack's

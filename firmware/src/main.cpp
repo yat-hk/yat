@@ -251,7 +251,8 @@ void setup() {
   // readable off the pads while the fingers are still down, and every
   // millisecond spent here is a millisecond of somebody's press being missed.
   // Deliberately ahead of even the wake-up blink.
-  sampleArrowsAtWake();
+  const bool arrowWake = sampleArrowsAtWake();
+  const bool queuedTurn = takeQueuedPageTurn();
 
   // Short "I woke up" blink rather than holding the LED on for the whole cycle:
   // a few mA across ~40 s is a visible fraction of the per-cycle budget this
@@ -294,7 +295,10 @@ void setup() {
   }
 
   uint32_t t0 = millis();
-  while (!Serial && millis() - t0 < 2000) delay(10);
+  // A person is waiting for a page. Serial1 still accepts console commands.
+  if (!arrowWake && !queuedTurn) {
+    while (!Serial && millis() - t0 < 2000) delay(10);
+  }
 
   LOGF("\n=== YAT v%s (%s) ===\n", FW_VERSION, MODEL_NAME);
   reportWakeReason();
@@ -498,6 +502,10 @@ void setup() {
   // just-mounted LittleFS, so it must come after g_fsReady/g_pages, not before.
   buildPageAliasCache();
 
+  if (!key0Held && !key0Tap && !g_helpRequested) {
+    beginPageFeedback(g_pageForward || g_pageBack || queuedTurn);
+  }
+
   // KEY1/KEY2 page cycling (PRD §4.3): applied here, right after the page
   // count is known, rather than in reportWakeReason() (which only sets the
   // g_pageForward/g_pageBack intent — it runs before LittleFS is even
@@ -661,7 +669,10 @@ void setup() {
   // upload to), and the alias cache + page list it matches against are already
   // built. It runs before the pack load below, so a matched page is the one
   // this cycle renders. Never fatal — see runVoiceCapture().
-  if (key0Tap) runVoiceCapture(creds, wifiUp);
+  if (key0Tap) {
+    runVoiceCapture(creds, wifiUp);
+    beginPageFeedback(false);
+  }
 
   if (!wifiUp) {
     if (!wifiConnect(creds.ssid.c_str(), creds.pass.c_str())) {

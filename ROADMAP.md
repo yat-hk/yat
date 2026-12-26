@@ -132,9 +132,19 @@ Each version has explicit exit criteria. Nothing ships to a wider audience until
 - ~~**A drawn data-warning glyph**~~ — shipped as the INFO tier of the
   three-tier on-panel notice system (footer glyph, DEGRADED bottom strip,
   ACTION top banner; see PACK-SPEC).
-- **Tide high/low labels** — HKO's HLT feed carries times and heights but no
-  tide type, and the spec deliberately has no cross-item comparison to infer
-  one; needs a richer source or a spec-side answer.
+- ~~**Tide high/low labels**~~ — **shipped 2026-08-11** (`tides` 2.4.0), needing
+  neither a richer source nor a spec change. The blocker as written was that the
+  spec has no cross-*item* comparison — true, but `tides` never had an array to
+  compare across: it extracts the day as eight separate scalars
+  (`tide1_height`…`tide4_height`), and data-vs-data `when` literals have been
+  legal since 0.3-draft, which `hsi` already relies on. Tides also strictly
+  alternate, so ONE comparison — is `tide1_height` above or below
+  `tide2_height` — fixes the whole day's pattern, and the feed's heights are
+  fully-numeric strings, which ordering comparators coerce. A day with fewer
+  than two tides makes that comparison non-numeric, so both labels hide and the
+  row shows a time and a height only: an unlabelled tide beats a wrongly
+  labelled one. Pinned by a differential test (reversing the first two heights
+  must invert every label) plus a second golden for the single-tide day.
 - ~~**Fetch-guard follow-ups from the 2026-08-05 security audit**~~ — **all three
   closed 2026-08-09** (PACK-SPEC changelog has the detail). IP-literal hosts are
   refused by the schema, the portal validator and the device (at install and again
@@ -146,8 +156,15 @@ Each version has explicit exit criteria. Nothing ships to a wider audience until
   portal-only: the remaining §12.1 caps (widget nodes, `compute` entries, extract
   fields) and the worst-case-fetch composite — the device's check is a door, not
   a second validator.
-- **MTR destination names** — rows show direction words rather than the raw
-  station code, but a real code→name lookup wants the v1.x `map()` filter.
+- ~~**MTR destination names**~~ — **shipped 2026-08-11.** `map('<table>')` and the
+  `tables` pack member were promoted out of the v1.x queue and are now PACK-SPEC
+  §8.14, the fourteenth filter. `commute-combo` 0.6.0 carries a 97-station table
+  and its MTR rows name the destination (「調景嶺 Tiu Keng Leng」) where they used
+  to print a direction word; the arrow icon already carried the direction, so the
+  text slot was free for the thing a person actually needs. The pack declares
+  `min_firmware: "0.5.2"` — a pack using a filter cannot run on firmware
+  predating it, and §11.5's gate tells an older device to update rather than
+  installing a page that would render an unknown-filter error.
 
 ## v2 themes (not scheduled)
 

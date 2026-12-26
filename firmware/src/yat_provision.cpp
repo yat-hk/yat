@@ -307,7 +307,7 @@ static uint32_t provisionRetryMinutes(uint32_t streak) {
 
   // Past the last exit: from here this call really is setup mode and really
   // never returns, so the page buttons only acknowledge.
-  g_keySetupMode = true;
+  enterKeySetupMode();
 
   if (!quietRetry)
     beepEnterSetup();  // audible "I'm alive, in setup mode" before the ~30 s blocking refresh

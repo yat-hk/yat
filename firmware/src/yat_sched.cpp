@@ -376,6 +376,8 @@ static void maybeBeepNewError() {
 // so a "sleeping 600 s" log line still means ~600 s of actual deep sleep,
 // console window included.
 [[noreturn]] void lowLevelSleep(uint64_t sleepUs, const char* why) {
+  // Also covers failures that never reached panelRefresh().
+  finishPageFeedback();
   // Getting this far IS the evidence a freshly-installed image works, and this
   // is the only funnel every cycle exits through — so it is where the app tells
   // the bootloader to stop holding the previous firmware in reserve. A cycle
@@ -399,10 +401,8 @@ static void maybeBeepNewError() {
 
   LOGF("[sleep] %s — target %llu s\n", why, (unsigned long long)(sleepUs / 1000000ULL));
   uint32_t cwStart = millis();
-  // A page button pressed too late in this cycle has already queued a
-  // re-render (below): the usual 10 s wait for a first console byte would sit
-  // squarely between the user's press and the page they asked for, so spend a
-  // second on it instead. Any byte that does arrive still opens a full session.
+  // A queued request gets at most a second for the first console byte.
+  // For an arrow, consoleWindow returns as soon as the serial port is idle.
   consoleWindow(g_keyRerenderPending ? 1000 : CONSOLE_WINDOW_MS);
   // A YAT PORTAL in that window overrides the sleep entirely — the panel is
   // still awake here (epaper.sleep() is below), so the portal gets a live
@@ -438,7 +438,6 @@ static void maybeBeepNewError() {
   if (g_panelReady) epaper.sleep();
   WiFi.disconnect(true);
   WiFi.mode(WIFI_OFF);
-  digitalWrite(PIN_LED, HIGH);
   digitalWrite(PIN_BAT_EN, LOW);
 
   esp_sleep_enable_timer_wakeup(finalUs);
@@ -446,6 +445,7 @@ static void maybeBeepNewError() {
   // The awake-press interrupts come off before the RTC mux takes these pads
   // over: from here to the next wake, ext1 is the only thing that may own them.
   disarmButtonInterrupts();
+  digitalWrite(PIN_LED, HIGH);
 
   // All three buttons are active-low with external pull-ups; hold the RTC
   // pull-up through sleep so none of them float. On S3, ESP_EXT1_WAKEUP_ALL_LOW
@@ -664,6 +664,7 @@ void panelRefresh(const std::string& pageId) {
   LOGF("[epd] refresh (up to ~%lu s, blocking)...\n", (unsigned long)PANEL_REFRESH_S);
   uint32_t tu = millis();
   epaper.update();
+  finishPageFeedback();
   LOGF("[epd] refresh %lu ms\n", (unsigned long)(millis() - tu));
   noteRenderResult(true, pageId);
 }
@@ -682,10 +683,10 @@ void panelRefresh(const std::string& pageId) {
 // gesture lands on the same outcome.
 static bool g_arrowsDownAtWake = false;
 
-void sampleArrowsAtWake() {
-  if (esp_sleep_get_wakeup_cause() != ESP_SLEEP_WAKEUP_EXT1) return;
+bool sampleArrowsAtWake() {
+  if (esp_sleep_get_wakeup_cause() != ESP_SLEEP_WAKEUP_EXT1) return false;
   uint64_t status = esp_sleep_get_ext1_wakeup_status();
-  if (!(status & ((1ULL << PIN_KEY1) | (1ULL << PIN_KEY2)))) return;  // no arrow woke us
+  if (!(status & ((1ULL << PIN_KEY1) | (1ULL << PIN_KEY2)))) return false;
   // Hand both pads back from the RTC IO mux before reading them: a pin still
   // routed there reads as a constant low (the same trap readKey0GestureAtWake()
   // documents), which would turn every single page-step into a help request.
@@ -695,6 +696,7 @@ void sampleArrowsAtWake() {
   pinMode(PIN_KEY2, INPUT_PULLUP);
   delay(2);  // let the pull-ups settle after the mux switch
   g_arrowsDownAtWake = digitalRead(PIN_KEY1) == LOW && digitalRead(PIN_KEY2) == LOW;
+  return !g_arrowsDownAtWake && (status == (1ULL << PIN_KEY1) || status == (1ULL << PIN_KEY2));
 }
 
 void reportWakeReason() {

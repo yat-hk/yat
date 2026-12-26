@@ -589,6 +589,10 @@ void consoleWindow(uint32_t windowMs) {
       // ...then, once a session is live, tolerate long gaps between commands so
       // the device doesn't sleep (and drop native USB) mid content-setup.
       idleMs = CONSOLE_SESSION_IDLE_MS;
+    } else if (!any && g_keyForceRender && g_keyRerenderPending) {
+      // A button can queue the next page during the idle window itself.
+      // Leave promptly without cutting off a live serial session.
+      break;
     } else {
       delay(20);
     }

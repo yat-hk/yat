@@ -1,14 +1,14 @@
 {
   "yat": 1,
   "id": "render-test",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "name": {
     "en": "Render Test",
     "zh-Hant": "渲染測試"
   },
   "description": {
-    "en": "Engine conformance page: lists over object/array/scalar element types, item and index placeholders, the strings table, enum_title, pick_by_day and sign_char.",
-    "zh-Hant": "引擎測試頁：列表、item 同 index 佔位符、字串表、enum_title、pick_by_day 同 sign_char。"
+    "en": "Engine conformance page: lists over object/array/scalar element types, item and index placeholders, the strings table, enum_title, map, pick_by_day and sign_char.",
+    "zh-Hant": "引擎測試頁：列表、item 同 index 佔位符、字串表、enum_title、map、pick_by_day 同 sign_char。"
   },
   "aliases": {
     "en": [
@@ -179,14 +179,20 @@
             "minibus"
           ],
           "empty": [],
-          "scalar": "not an array"
+          "scalar": "not an array",
+          "map_hit": "HIT",
+          "map_plain": "PLAIN",
+          "map_miss": "NOSUCH"
         },
         "extract": {
           "movers": "movers",
           "grid": "grid",
           "tags": "tags",
           "empty_pool": "empty",
-          "not_a_list": "scalar"
+          "not_a_list": "scalar",
+          "map_hit": "map_hit",
+          "map_plain": "map_plain",
+          "map_miss": "map_miss"
         }
       }
     ]
@@ -215,6 +221,15 @@
     "footnote": {
       "en": "Two texts, one row",
       "zh-Hant": "兩段文字一行"
+    }
+  },
+  "tables": {
+    "codes": {
+      "HIT": {
+        "en": "Mapped",
+        "zh-Hant": "對照"
+      },
+      "PLAIN": "Plain"
     }
   },
   "render": {
@@ -258,6 +273,33 @@
           {
             "type": "divider",
             "thickness": 1
+          },
+          {
+            "type": "row",
+            "gap": 8,
+            "align": "center",
+            "children": [
+              {
+                "type": "text",
+                "value": "map:",
+                "size": "small"
+              },
+              {
+                "type": "text",
+                "value": "{{data.map_hit|map('codes')}}",
+                "size": "small"
+              },
+              {
+                "type": "text",
+                "value": "{{data.map_plain|map('codes')}}",
+                "size": "small"
+              },
+              {
+                "type": "text",
+                "value": "{{data.map_miss|map('codes')}}",
+                "size": "small"
+              }
+            ]
           },
           {
             "type": "row",

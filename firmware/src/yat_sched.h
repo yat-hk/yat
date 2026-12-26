@@ -46,5 +46,5 @@ void clearPanicStreak(const char* why);
 void noteRenderResult(bool ok, const std::string& pageId);
 void restoreRenderResultFromNvs();
 void panelRefresh(const std::string& pageId);
-void sampleArrowsAtWake();
+bool sampleArrowsAtWake();
 void reportWakeReason();

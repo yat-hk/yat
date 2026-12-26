@@ -7,7 +7,10 @@
 #include "yat_net.h"
 #include "yat_common.h"
 
-extern bool g_keySetupMode;
+void enterKeySetupMode();
+bool takeQueuedPageTurn();
+void beginPageFeedback(bool loading);
+void finishPageFeedback();
 extern bool g_packCommitted;
 extern bool g_keyForceRender;
 extern bool g_keyRerenderPending;

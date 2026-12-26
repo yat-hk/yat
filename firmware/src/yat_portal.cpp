@@ -1187,7 +1187,7 @@ static void portalRenderContent(const char* bannerUrl, DeviceConfig& cfg, SleepP
                           : entry == PortalEntry::Provisioned  ? "straight from WiFi setup"
                                                                : "YAT PORTAL";
   LOGF("[portal] entering content portal (%s)\n", entryName);
-  g_keySetupMode = true;    // never returns: the page buttons only acknowledge from here
+  enterKeySetupMode();      // never returns: the page buttons only acknowledge from here
   g_inContentPortal = true;  // and never re-enters: see the flag's declaration
   g_portalRequested = false;  // whatever asked for this has been served
 

@@ -80,6 +80,23 @@ bool parseIso(const std::string& s, struct tm& out, bool& hasTime) {
   memset(&out, 0, sizeof(out));
   hasTime = false;
   int y, mo, d, h = 0, mi = 0, se = 0;
+  /* Bare YYYYMMDD, mirroring time_hhmm's existing bare-HHMM case (§8.3).
+     HKO's 9-day forecast returns `forecastDate: "20260731"` with no
+     separators, so weekday/date_fmt/date_diff_days could not read the feed's
+     own date at all and hko-9day had to route around it through HKO's
+     pre-localized `week` field. Exactly 8 digits and nothing else — a length
+     check alone would accept "2026-07-3". */
+  if (s.size() == 8 && s.find_first_not_of("0123456789") == std::string::npos) {
+    y = (s[0]-'0')*1000 + (s[1]-'0')*100 + (s[2]-'0')*10 + (s[3]-'0');
+    mo = (s[4]-'0')*10 + (s[5]-'0');
+    d = (s[6]-'0')*10 + (s[7]-'0');
+    if (mo < 1 || mo > 12 || d < 1 || d > 31) return false;
+    out.tm_year = y - 1900;
+    out.tm_mon = mo - 1;
+    out.tm_mday = d;
+    out.tm_isdst = -1;
+    return true;
+  }
   // YYYY-MM-DD[ T]HH:MM[:SS][.frac][offset|Z]  or bare date
   if (sscanf(s.c_str(), "%4d-%2d-%2d", &y, &mo, &d) != 3) return false;
   if (s.size() > 10 && (s[10] == 'T' || s[10] == ' ')) {
@@ -208,13 +225,33 @@ bool applyFilter(const FilterCall& f, JsonDocument& valDoc, const EvalCtx& ctx, 
   auto isNum = [](JsonVariantConst x) {
     return x.is<double>() || x.is<long>() || x.is<int>() || x.is<float>();
   };
+  /* §8.0a — a fully-numeric STRING counts as a number for the arithmetic
+     filters, the same rule §6.5's ordering comparators have always applied.
+     Real finance and government feeds stringify numeric fields for precision
+     (hsi's quote endpoint, HKO's CSV-shaped JSON), and for a while the two
+     halves of the spec disagreed about them: `when: "a > b"` coerced and
+     `{{a|abs}}` did not, so the sign_char+abs change-prefix idiom was
+     unusable against exactly the feeds that need it. Partial parses are still
+     a type error — "12abc" is not a number, and silently reading it as 12 is
+     how a wrong figure reaches a wall. */
+  auto asNum = [&](JsonVariantConst x, double& out) {
+    if (isNum(x)) { out = x.as<double>(); return true; }
+    if (!x.is<const char*>()) return false;
+    const char* s = x.as<const char*>();
+    if (!s || !*s) return false;
+    char* end = nullptr;
+    double d = strtod(s, &end);
+    if (end == s || *end != '\0') return false;  // trailing junk -> not a number
+    out = d;
+    return true;
+  };
 
   if (f.name == "round") {
     if (f.args.size() != 1) return fail("needs (n)");
     int n = atoi(f.args[0].c_str());
-    if (!v.is<float>() && !v.is<double>() && !v.is<long>() && !v.is<int>()) return typeErr();
+    double d;
+    if (!asNum(v, d)) return typeErr();
     double m = pow(10.0, n);
-    double d = v.as<double>();
     double r = (d >= 0 ? floor(d * m + 0.5) : ceil(d * m - 0.5)) / m;
     char b[40];
     snprintf(b, sizeof(b), "%.*f", n, r);
@@ -316,15 +353,16 @@ bool applyFilter(const FilterCall& f, JsonDocument& valDoc, const EvalCtx& ctx, 
     return true;
   }
   if (f.name == "abs") {  // §8.11
-    if (!isNum(v)) return typeErr();
-    double d = fabs(v.as<double>());
+    double n0;
+    if (!asNum(v, n0)) return typeErr();
+    double d = fabs(n0);
     if (d == floor(d) && d < 1e15) valDoc.set((long)d);
     else valDoc.set(d);
     return true;
   }
   if (f.name == "sign_char") {  // §8.10
-    if (!isNum(v)) return typeErr();
-    double d = v.as<double>();
+    double d;
+    if (!asNum(v, d)) return typeErr();
     valDoc.set(std::string(d > 0 ? "+" : (d < 0 ? "-" : "")));
     return true;
   }
@@ -361,6 +399,31 @@ bool applyFilter(const FilterCall& f, JsonDocument& valDoc, const EvalCtx& ctx, 
       return true;
     }
     return true;  // no match -> pass the input through unchanged (drift-safe)
+  }
+  if (f.name == "map") {  // §8.14 — code -> label, via an inline table
+    if (f.args.size() != 1) return fail("needs ('table')");
+    JsonVariantConst table = ctx.pack["tables"][f.args[0].c_str()];
+    /* A missing TABLE is an authoring error and is reported; a missing KEY is
+       not, and is handled below. The two failures look alike from the render
+       tree and are opposite in kind: the pack always knows its own table
+       names, and never knows every code a live feed may invent. */
+    if (table.isNull()) return fail(("no table '" + f.args[0] + "' in the pack").c_str());
+    if (v.isNull()) return typeErr();
+    bool te;
+    std::string key = valueToText(v, te);
+    if (te) return typeErr();
+    JsonVariantConst hit = table[key.c_str()];
+    /* Miss -> pass the input through unchanged, the same drift-safe rule
+       enum_title uses (§8.13). A transport feed that starts returning a code
+       this table predates then shows the code, which is ugly and true, rather
+       than a blank, which is neither. */
+    if (hit.isNull()) return true;
+    if (hit.is<const char*>()) {  // plain string entry: same in every language
+      valDoc.set(std::string(hit.as<const char*>()));
+      return true;
+    }
+    valDoc.set(byLang(ctx.lang, hit["en"] | "", hit["zh-Hant"] | ""));
+    return true;
   }
   if (f.name == "s2t") {
     // Simplified -> Traditional Chinese conversion (§8.7)
