@@ -161,6 +161,10 @@ SleepPlan computeSleepPlan(JsonVariantConst schedule, const DeviceConfig& cfg,
 
   int cadence = defaultEvery;
   int activeIdx = -1;
+  // A daily pack can sleep through its entire midnight window. Look ahead
+  // at most one day (the longest pack cadence), in local calendar time.
+  const char* tomorrow = kWeekdayAbbrev[(lt.tm_wday + 1) % 7];
+  time_t nextWindow = 0;
   JsonArrayConst windows = schedule["windows"].as<JsonArrayConst>();
   if (!windows.isNull()) {
     int idx = 0;
@@ -168,19 +172,24 @@ SleepPlan computeSleepPlan(JsonVariantConst schedule, const DeviceConfig& cfg,
       int fromMin = parseHHMM(w["from"] | "");
       int toMin = parseHHMM(w["to"] | "");
       bool dayMatch = false;
+      bool tomorrowMatch = false;
       for (JsonVariantConst d : w["days"].as<JsonArrayConst>()) {
-        if (strcmp(d | "", wd) == 0) {
-          dayMatch = true;
-          break;
-        }
+        const char* day = d | "";
+        if (strcmp(day, wd) == 0) dayMatch = true;
+        if (strcmp(day, tomorrow) == 0) tomorrowMatch = true;
       }
-      if (dayMatch && fromMin >= 0 && toMin >= 0 && fromMin < toMin &&
-          nowMin >= fromMin && nowMin < toMin) {
+      if (fromMin >= 0 && fromMin < toMin) {
         int every = w["every_min"] | defaultEvery;
         if (every < 5) every = 5;
-        if (every < cadence) {
+        if (dayMatch && nowMin >= fromMin && nowMin < toMin && every < cadence) {
           cadence = every;
           activeIdx = idx;
+        }
+        if (pageEvery == 0 && every < defaultEvery) {
+          time_t start = todayAt(nowSched, lt, fromMin);
+          if (start <= nowSched && tomorrowMatch) start += 86400;
+          else if (!dayMatch) start = 0;
+          if (start > nowSched && (!nextWindow || start < nextWindow)) nextWindow = start;
         }
       }
       idx++;
@@ -227,12 +236,18 @@ SleepPlan computeSleepPlan(JsonVariantConst schedule, const DeviceConfig& cfg,
     }
   }
 
+  uint64_t sleepSecs = (uint64_t)cadence * 60ULL;
+  if (nextWindow && (uint64_t)(nextWindow - nowSched) < sleepSecs) {
+    sleepSecs = (uint64_t)(nextWindow - nowSched);
+    cadenceDesc += ", waking at next pack window";
+  }
+
   // Quiet hours override whichever cadence won above: inside them, sleep
   // through; about to wake inside them, extend through instead.
   {
     uint64_t quietSecs = 0;
     std::string what;
-    switch (applyQuietHours(cfg.quietStart, cfg.quietEnd, nowSched, (uint64_t)cadence * 60ULL,
+    switch (applyQuietHours(cfg.quietStart, cfg.quietEnd, nowSched, sleepSecs,
                             quietSecs, what)) {
       case QuietFit::InsideNow:
         return {quietSecs, what};
@@ -246,8 +261,8 @@ SleepPlan computeSleepPlan(JsonVariantConst schedule, const DeviceConfig& cfg,
   // 320, not the 224 this started at: the auto-rotate clause above appends to a
   // description that could already be a full window or override line.
   char buf[320];
-  snprintf(buf, sizeof buf, "%s, sleeping %d s", cadenceDesc.c_str(), cadence * 60);
-  return {(uint64_t)cadence * 60ULL, buf};
+  snprintf(buf, sizeof buf, "%s, sleeping %llu s", cadenceDesc.c_str(), (unsigned long long)sleepSecs);
+  return {sleepSecs, buf};
 }
 
 // Auto-rotate's one move: on a timer wake whose interval is up, step to the next

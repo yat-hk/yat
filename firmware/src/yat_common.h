@@ -118,7 +118,7 @@ static constexpr int SCREEN_W = 800, SCREEN_H = 480;
 #ifndef YAT_BUILD_REV
 #define YAT_BUILD_REV ""
 #endif
-static constexpr const char* FW_VERSION = "0.5.3-beta" YAT_BUILD_REV;
+static constexpr const char* FW_VERSION = "0.5.4-beta" YAT_BUILD_REV;
 
 // Fallback cadence when a pack has no usable schedule.default.every_min, or
 // the clock never synced so window/quiet-hours math can't run (§ scheduler

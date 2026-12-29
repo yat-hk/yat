@@ -232,10 +232,11 @@ ACTIVE page's pack `schedule` plus `config.json`'s `quiet_hours` (see below)
 | KEY1 | Page forward: `page_idx + 1`, wrapping, + force render |
 | KEY2 | Page backward: `page_idx - 1`, wrapping, + force render |
 
-KEY1/KEY2 persist the new `page_idx` to NVS immediately, so it survives a
-sleep even if the render that follows fails partway.
+With one page, either arrow requests a refresh, even during the idle window
+after a render. With multiple pages, KEY1/KEY2 persist the new `page_idx` to
+NVS immediately so it survives a sleep even if the next render fails.
 
-With two or more pages, the status LED pulses while a manual page turn is
+The status LED pulses while a manual page turn or refresh is
 pending (200 ms on, 600 ms off). The old page stays visible while the device
 fetches data. The pulses stop when the display finishes refreshing or the
 attempt ends. A press during a refresh queues the next turn, with a brief
@@ -247,6 +248,11 @@ e-ink refresh is needed. Voice recording and setup keep their own LED cues.
 Effective cadence = the minimum `every_min` among the pack's
 `schedule.windows` whose day-of-week and `[from, to)` interval contain the
 current local time, else `schedule.default.every_min` (PACK-SPEC §10).
+When following the pack schedule, the device also wakes at the next faster
+window if it would otherwise sleep past its start. This matters for daily
+pages such as the almanac. With a 17:00 render and a midnight window, expect
+a 00:00 wake, or 06:30 with the default quiet hours. A page-level refresh
+override replaces the pack schedule, including its windows.
 `config.json`'s `quiet_hours` always overrides: inside quiet hours the device
 sleeps straight through to the end; if the schedule's own cadence would
 otherwise wake it up in the middle of quiet hours, that wake is skipped and

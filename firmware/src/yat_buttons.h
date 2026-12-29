@@ -11,6 +11,7 @@ void enterKeySetupMode();
 bool takeQueuedPageTurn();
 void beginPageFeedback(bool loading);
 void finishPageFeedback();
+void keyStepPage(int delta);
 extern bool g_packCommitted;
 extern bool g_keyForceRender;
 extern bool g_keyRerenderPending;

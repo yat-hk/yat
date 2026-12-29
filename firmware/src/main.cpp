@@ -506,36 +506,10 @@ void setup() {
     beginPageFeedback(g_pageForward || g_pageBack || queuedTurn);
   }
 
-  // KEY1/KEY2 page cycling (PRD §4.3): applied here, right after the page
-  // count is known, rather than in reportWakeReason() (which only sets the
-  // g_pageForward/g_pageBack intent — it runs before LittleFS is even
-  // mounted). Both wrap; g_activePageIdx is the in-memory mirror of NVS
-  // "page_idx" from here on, so every mutation persists immediately.
-  //
-  // A wake caused by KEY1/KEY2 is the ordinary way a prev/next press happens —
-  // the device sleeps between wakes, so the press IS the wake — yet this path
-  // had no beep at all until now; only its awake-press twin (keyStepPage() in
-  // yat_buttons.cpp) acknowledged. Fixed the same way keyStepPage() does it:
-  // ack before the sensor read and WiFi join below, because the press was
-  // now and the ~30 s refresh is not.
-  if (g_pageForward || g_pageBack) {
-    if (g_pages.size() <= 1) {
-      beepNoKey();  // nowhere to step — same "noted" cue keyStepPage() uses
-    } else {
-      beepPageStep();
-    }
-  }
-  if (g_pageForward) {
-    g_activePageIdx = (int)((g_activePageIdx + 1) % (int)g_pages.size());
-    savePageIdx(g_activePageIdx);
-    LOGF("[pages] KEY1 page-forward -> idx %d (\"%s\")\n", g_activePageIdx,
-         g_pages[g_activePageIdx].id.c_str());
-  }
-  if (g_pageBack) {
-    g_activePageIdx = (int)((g_activePageIdx - 1 + (int)g_pages.size()) % (int)g_pages.size());
-    savePageIdx(g_activePageIdx);
-    LOGF("[pages] KEY2 page-back -> idx %d (\"%s\")\n", g_activePageIdx,
-         g_pages[g_activePageIdx].id.c_str());
+  // The page count is known now. Handle a wake press just like one made
+  // while awake, including a refresh when there is only one page.
+  if (!g_helpRequested && (g_pageForward || g_pageBack)) {
+    keyStepPage(g_pageForward ? 1 : -1);
   }
 
   // Sensors first: the panel needs temperature for waveform compensation, and

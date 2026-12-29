@@ -114,7 +114,7 @@ static void pageFeedbackTick(void*) {
 }
 
 void beginPageFeedback(bool loading) {
-  if (g_pages.size() < 2) return;
+  if (g_pages.empty()) return;
   pageLoading = loading;
   esp_timer_create_args_t args = {};
   args.callback = pageFeedbackTick;
@@ -251,32 +251,26 @@ void disarmButtonInterrupts() {
 // checkpoint several frames deep inside consoleWindow() cannot reach it.
 WifiCreds g_keyCreds;
 
-// Steps the active page exactly the way the wake path does (setup()'s
-// KEY1/KEY2 block): wrap in both directions, persist to NVS immediately, and
-// leave g_activePageIdx as the in-memory mirror of what is stored.
-static void keyStepPage(int delta) {
-  const size_t numPages = g_pages.size();
-  if (numPages <= 1) {
-    // There is nowhere to step to. Redrawing the page already on the panel
-    // would cost a full 30 s refresh to produce the identical image, which is
-    // the worst thing this button could do with the household's battery — so
-    // this is the one press answered with a sound and deliberately nothing
-    // else. Same soft "noted" double as a KEY0 tap on an unconfigured device.
-    LOGF("[keys] page step ignored — %u page configured, nowhere to step\n", (unsigned)numPages);
+// Both wake and awake presses refresh a lone page without rewriting its
+// index. With multiple pages the same buttons step through the playlist.
+void keyStepPage(int delta) {
+  const int n = (int)g_pages.size();
+  if (n == 0) {
     beepNoKey();
     return;
   }
   beepPageStep();  // acknowledge first: the press was now, the screen is 30 s away
-  const int n = (int)numPages;
-  g_activePageIdx = (g_activePageIdx + delta + n) % n;
-  savePageIdx(g_activePageIdx);
+  if (n > 1) {
+    g_activePageIdx = (g_activePageIdx + delta + n) % n;
+    savePageIdx(g_activePageIdx);
+  }
   g_keyForceRender = true;
   if (g_packCommitted) g_keyRerenderPending = true;
   portENTER_CRITICAL(&g_keyMux);
   pageLoading = true;
   queuedPageTurn = g_packCommitted;
   portEXIT_CRITICAL(&g_keyMux);
-  LOGF("[keys] page %s -> idx %d (\"%s\")%s\n", delta > 0 ? "forward" : "back", g_activePageIdx,
+  LOGF("[keys] page %s -> idx %d (\"%s\")%s\n", n == 1 ? "refresh" : (delta > 0 ? "forward" : "back"), g_activePageIdx,
        g_pages[g_activePageIdx].id.c_str(),
        g_keyRerenderPending ? " — after this cycle picked its pack, re-running" : "");
 }
